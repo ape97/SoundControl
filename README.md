@@ -35,8 +35,8 @@ Drag an app's slider to turn it down, or beyond 100 % to boost it, while every o
 - **Output boost** up to 200 %: the device regulates itself up to 100 %, above that Sound Control amplifies (shown in orange).
 - **AirPlay rooms** appear by their room name once macOS has connected them.
 - **Advanced mode**: per-app sound profiles, balance, mono and a custom output device, plus a fixed sample rate per device.
-- **Update notice** (optional, off by default): once a day the app looks up the latest release on GitHub and shows
-  "Version X available" in the menu, with **Download** (opens the release page) and **Skip**.
+- **Updates with one click** (optional, off by default): once a day the app looks up the latest release on GitHub and
+  shows "Version X available" in the menu. **Install** downloads it, checks it, replaces the app and restarts it.
 - **Every sound source**: Windows programs under CrossOver/Wine and background players without a Dock icon each get
   their own row, and a program is only grouped under an app it really belongs to (a game started from Terminal is not "Terminal").
 - **Fail-safe**: if macOS does not deliver an app's audio to Sound Control, the app is released and plays unchanged
@@ -97,8 +97,8 @@ To uninstall, quit it from the menu and move it to the Trash.
 - Open the output or input list to switch or hide devices; hidden ones sit under "Hidden".
 - The small button at the bottom left turns on **advanced mode** (sound profiles, balance, mono, output per app, sample rate).
 - The gear icon opens settings: stored values, a two-step reset, **Check for Updates** and **Open at Login**.
-- **Updates**: with **Check for Updates** on, a new version appears in the menu. **Download** opens the release page; replace the
-  app in `/Applications` with the new one. Your settings and permissions stay.
+- **Updates**: with **Check for Updates** on, a new version appears in the menu. **Install** downloads it,
+  replaces the app and restarts it; **Release Notes** shows what changed, **Skip** hides this version. Your settings and permissions stay.
 
 ## Build from source
 
@@ -127,7 +127,7 @@ No Apple developer account is needed. Project layout, scripts, signing, screensh
 Everything stays on your Mac, no telemetry. The only stored data are your settings per app in the app's user defaults.
 There are two kinds of network access. The local Bonjour search for AirPlay speakers stays on your network. The optional
 update check (off by default) sends one request per day to `api.github.com` for the latest release number of this
-repository; nothing about you or your Mac is sent.
+repository, and **Install** downloads that release from GitHub; nothing about you or your Mac is sent.
 
 ## AI-assisted development
 

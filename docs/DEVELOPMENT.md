@@ -45,12 +45,12 @@ The app binary (`SoundControl.app/Contents/MacOS/SoundControl`) understands a fe
   and exits. No window is shown. Page and state flags: `--devices` (output list), `--inputs` (input list),
   `--others` (all apps including quiet ones), `--settings`, `--confirm` (two-step reset), `--advanced`,
   `--hidden <name>` (hidden-devices section with that device), `--airplay [room]` (AirPlay room in the list),
-  `--update <version>` (pretends a newer release exists).
+  `--update <version>` (pretends a newer release exists), with `--installing` or `--install-failed` in that state.
 - `--demo` (with `--snapshot`) replaces your devices and apps with fixed, invented data, so screenshots never show your own system.
 - `--selftest <file.json> [--advanced]` checks DSP, persistence, menu behavior and, if the permission is granted, a real
   silent tap; the result is written as JSON.
 - `--check-update <file.json>` asks GitHub once for the latest release, exactly like the update check, and writes the
-  result as JSON (current and latest version, whether the notice would show). Manual test only, never part of `check.sh`.
+  result as JSON (current and latest version, whether the notice would show and could be installed). Manual test only, never part of `check.sh`.
 
 ## Signing
 
@@ -72,7 +72,8 @@ Every published release reaches users who switched on **Check for Updates** with
   (`releases/latest` skips them). Use `gh release create … --prerelease` for a build someone should try first.
 - Bundle small changes; documentation, images and scripts alone don't need a release.
 - Tag every release `v<version>` with a plain numeric version (`1.10.0` is newer than `1.9.3`).
-- Never publish a release just to test the notice: build a zip with a lower version locally and run it with `--check-update`.
+- Never publish a release just to test updates: install a build with a lower version and start it with `--install-update`.
+  It starts normally and then does what a click on **Install** does with the latest published release.
 
 1. Raise `MARKETING_VERSION` in `project.yml`.
 2. `./scripts/check.sh` must be green; refresh the README images with `./scripts/screenshots.sh` if the UI changed.
@@ -102,14 +103,21 @@ interfaces most likely to change (process taps, the permission query, AirPlay di
 - The System Audio Recording permission (`kTCCServiceAudioCapture`) is queried through a private TCC function in `Audio/CapturePermission.swift`, because without it a tap would mute the app and deliver only silence.
 - AirPlay rooms come from Bonjour (`_airplay._tcp`, `Network.NWBrowser`); only the name is used, since Core Audio reports a connected target just as "AirPlay". Rooms that macOS has not connected do not appear.
 - **Update check** (`App/UpdateCheck.swift`, off by default): at most once a day (on launch, when the menu opens, after
-  waking; no timer) a single `GET https://api.github.com/repos/ape97/SoundControl/releases/latest`. Only `tag_name` and
-  `html_url` are read; a newer version shows a notice in the menu whose **Download** opens the release page. Nothing is
-  downloaded or installed by the app.
+  waking; no timer) a single `GET https://api.github.com/repos/ape97/SoundControl/releases/latest`. A newer version
+  shows a notice in the menu. Nothing is downloaded or installed until the user presses **Install**.
+- **Update installer** (`App/UpdateInstaller.swift`): downloads `<App>-<version>.zip` of that release, compares its SHA-256
+  with the `digest` GitHub reports, checks bundle id, version, macOS requirement and code signature, swaps the bundles
+  (the old app goes back if that fails) and restarts the app. The builds are ad-hoc signed, so the origin is vouched for
+  by HTTPS and this GitHub repository, not by a developer certificate. The zip name and the tag `v<version>` must stay as
+  `scripts/release.sh` makes them, otherwise **Install** finds no download.
 - The UI is SwiftUI in a `MenuBarExtra` window; opening and closing is tracked through window key/visibility notifications.
   The window stays alive while the menu is closed, so a repeating animation keeps redrawing it off screen (about 40 % CPU
   while any app plays audio). Continuous animations therefore run only while `AppModel.menuIsOpen` is true.
 
 ## Contributing
+
+Merged pull requests keep their commits and author (merge commit or squash on GitHub, never copied over by hand), so
+everyone who contributed appears under Contributors. The release notes thank them by name.
 
 Keep changes small and focused, run `./scripts/check.sh` before opening a pull request, and describe what you tested.
 Settings get a short explanation below them (`SettingNote` in `UI/`, if present in the view you change).

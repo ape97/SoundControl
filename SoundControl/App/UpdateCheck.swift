@@ -5,7 +5,8 @@ import SwiftUI
 /// Optional update notice (Settings → Check for Updates, off by default).
 ///
 /// Asks GitHub for the latest release at most once a day – on launch, when the menu opens and after waking, never on a
-/// timer – and only compares version numbers. Nothing is downloaded or replaced: "Download" opens the release page.
+/// timer – and only compares version numbers. Nothing is downloaded or replaced until the user presses "Install"
+/// (`UpdateInstaller`); "Release Notes" opens the release page.
 /// Only published releases count (`releases/latest` skips drafts and pre-releases), so commits never trigger a notice.
 /// Self-contained on purpose: the same file works in every app of this family; the repository is the executable's name.
 @MainActor
@@ -19,9 +20,11 @@ final class UpdateCheck {
     nonisolated static let retryAfterFailure: TimeInterval = 60 * 60
 
     enum Status: Equatable { case idle, checking, failed }
+    enum Installation: Equatable { case none, running, failed(String) }
 
     private(set) var enabled: Bool
     private(set) var status = Status.idle
+    private(set) var installation = Installation.none
     private(set) var latest: String?
     private(set) var lastCheck: Date?
     private(set) var skipped: String?
@@ -68,7 +71,8 @@ final class UpdateCheck {
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { UpdateCheck.shared.checkIfDue() }
         }
-        checkIfDue()
+        // Manual end-to-end test: the installed app starts normally and does what a click on "Install" does.
+        if Runtime.arguments.contains("--install-update") { install() } else { checkIfDue() }
     }
 
     func setEnabled(_ value: Bool) {
@@ -94,6 +98,7 @@ final class UpdateCheck {
         switch result {
         case .success(let release):
             status = .idle
+            if case .failed = installation, latest != release.version { installation = .none }   // belongs to an older release
             latest = release.version
             pageURL = release.page
             lastCheck = Date()
@@ -106,7 +111,31 @@ final class UpdateCheck {
         defaults.set(lastCheck, forKey: Keys.lastCheck)
     }
 
-    func download() {
+    /// Asks for the latest release once more (address and checksum are never stored), installs it and restarts the app.
+    func install() {
+        // No app in place (failed swap): keep the message that says where it is.
+        guard !Runtime.headless, installation != .running, FileManager.default.fileExists(atPath: Bundle.main.bundlePath) else { return }
+        installation = .running
+        Task {
+            do {
+                let release = try await Self.latestRelease()
+                finish(.success(release))
+                let app = Bundle.main.bundleURL
+                try await UpdateInstaller.install(release, over: app)
+                do {
+                    try UpdateInstaller.relaunchAfterQuit(app)
+                    NSApp.terminate(nil)
+                } catch {
+                    installation = .failed("Version \(release.version) is installed. Quit and open the app to use it.")
+                }
+            } catch {
+                NSLog("\(Self.repository): update failed: \(error)")
+                installation = .failed((error as? UpdateInstaller.Failure)?.text ?? "The update couldn't be installed.")
+            }
+        }
+    }
+
+    func openReleasePage() {
         NSWorkspace.shared.open(pageURL ?? Self.releasesPage)
     }
 
@@ -121,6 +150,8 @@ final class UpdateCheck {
         enabled = true
         lastCheck = Date().addingTimeInterval(-2 * 60 * 60)
         latest = Runtime.value(after: "--update") ?? Self.current
+        if Runtime.arguments.contains("--installing") { installation = .running }
+        if Runtime.arguments.contains("--install-failed") { installation = .failed(UpdateInstaller.Failure.checksum.text) }
     }
 
     // MARK: Pure logic (self-test)
@@ -128,6 +159,7 @@ final class UpdateCheck {
     struct Release: Equatable {
         let version: String
         let page: URL
+        var asset: UpdateInstaller.Asset? = nil
     }
 
     enum CheckError: Error { case http(Int), format }
@@ -145,15 +177,19 @@ final class UpdateCheck {
         }.resume()
     }
 
-    /// Reads `tag_name` ("v1.3.0") and `html_url` of GitHub's release JSON. The page must belong to this app's repository –
-    /// "Download" never opens anything else.
+    nonisolated static func latestRelease() async throws -> Release {
+        try await withCheckedThrowingContinuation { continuation in fetchLatest { continuation.resume(with: $0) } }
+    }
+
+    /// Reads `tag_name` ("v1.3.0") and `html_url` of GitHub's release JSON, plus the zip for "Install". Page and zip must
+    /// belong to this app's repository – nothing else is ever opened or downloaded.
     nonisolated static func parse(_ data: Data) -> Release? {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let tag = json["tag_name"] as? String, json["draft"] as? Bool != true, json["prerelease"] as? Bool != true,
               let version = normalized(tag) else { return nil }
         let prefix = "https://github.com/\(owner)/\(repository)/releases/"
         let page = (json["html_url"] as? String).flatMap { $0.hasPrefix(prefix) ? URL(string: $0) : nil } ?? releasesPage
-        return Release(version: version, page: page)
+        return Release(version: version, page: page, asset: UpdateInstaller.asset(in: json, tag: tag, version: version))
     }
 
     /// "v1.3.0" → "1.3.0"; nil unless it starts with a number.
@@ -202,7 +238,7 @@ final class UpdateCheck {
         expect(parse(Data(foreign.utf8))?.page == releasesPage, "foreign page replaced by the releases page")
         expect(parse(Data(#"{"tag_name":"v9.9.9","prerelease":true}"#.utf8)) == nil, "pre-release ignored")
         expect(parse(Data("{}".utf8)) == nil, "missing tag rejected")
-        return failures
+        return failures + UpdateInstaller.selfTest()
     }
 
     /// `--check-update <json>`: one real request from the installed app (manual test, never in check.sh). Reads the stored
@@ -219,6 +255,7 @@ final class UpdateCheck {
             case .success(let release):
                 report["latest"] = release.version
                 report["page"] = release.page.absoluteString
+                report["installable"] = release.asset != nil && UpdateInstaller.isReplaceable(Bundle.main.bundleURL)
                 report["available"] = isNewer(release.version, than: current) && release.version != skipped
             case .failure(let error):
                 report["error"] = String(describing: error)
@@ -243,13 +280,29 @@ struct UpdateNotice: View {
                     Spacer()
                     Button("Skip") { update.skip() }
                         .controlSize(.small)
-                    Button("Download") { update.download() }
+                        .disabled(isInstalling)
+                    Button(isInstalling ? "Installing…" : "Install") { update.install() }
                         .controlSize(.small)
-                        .demoTarget("download")
+                        .disabled(isInstalling)
+                        .demoTarget("install")
+                }
+                HStack(spacing: 8) {
+                    SettingNote(note, tint: failure == nil ? nil : .orange)
+                    Button("Release Notes") { update.openReleasePage() }
+                        .controlSize(.small)
                 }
             }
         }
     }
+
+    private var isInstalling: Bool { update.installation == .running }
+
+    private var failure: String? {
+        if case .failed(let text) = update.installation { return text }
+        return nil
+    }
+
+    private var note: String { failure ?? "Downloads the new version, replaces this app and restarts it." }
 }
 
 /// Settings row: the switch, what it sends, and the last result.
@@ -276,7 +329,7 @@ struct UpdateSettings: View {
                         .disabled(update.status == .checking)
                 }
             }
-            SettingNote("Once a day, asks GitHub for the latest release number. Nothing else is sent, nothing is installed.")
+            SettingNote("Once a day, asks GitHub for the latest release number. Nothing else is sent; a new version is only installed when you press Install.")
         }
     }
 
